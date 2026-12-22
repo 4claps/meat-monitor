@@ -9,6 +9,8 @@ services:
       BOARD_ID: ${BOARD_ID:-}
       GRILL_MODEL: ${GRILL_MODEL:-}
       CONTROL_BOARD: ${CONTROL_BOARD:-}
+      RELAY_URL: ${RELAY_URL:-wss://socket.dansonscorp.com}
+      CONTROL_ENABLED: ${CONTROL_ENABLED:-true}
       POLL_INTERVAL: ${POLL_INTERVAL:-10}
       GET_STATE_TIMEOUT: ${GET_STATE_TIMEOUT:-8}
       ALERT_NTFY_TOPIC: ${ALERT_NTFY_TOPIC:-}
