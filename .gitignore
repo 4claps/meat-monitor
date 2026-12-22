@@ -1,0 +1,21 @@
+# Secrets — never commit the real board_id / credentials
+.env
+
+# Local database + runtime data
+*.db
+*.db-wal
+*.db-shm
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
