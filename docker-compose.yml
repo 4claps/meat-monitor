@@ -1,0 +1,22 @@
+services:
+  grill-monitor:
+    build: .
+    container_name: lg-grill-monitor
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-8096}:8000"
+    environment:
+      BOARD_ID: ${BOARD_ID:-}
+      GRILL_MODEL: ${GRILL_MODEL:-}
+      CONTROL_BOARD: ${CONTROL_BOARD:-}
+      POLL_INTERVAL: ${POLL_INTERVAL:-10}
+      GET_STATE_TIMEOUT: ${GET_STATE_TIMEOUT:-8}
+      ALERT_NTFY_TOPIC: ${ALERT_NTFY_TOPIC:-}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      ALERT_COOLDOWN: ${ALERT_COOLDOWN:-600}
+      WEB_PORT: "8000"
+    volumes:
+      - grill-data:/data
+volumes:
+  grill-data:
+    name: grill-data

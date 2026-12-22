@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>meat-monitor · setup</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --border:#2d333b; --text:#e6edf3; --muted:#8b949e; --accent:#ff7b39; --ok:#3fb950; --bad:#f85149; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; padding:24px 16px; }
+  .wrap { max-width:460px; margin:0 auto; }
+  h1 { font-size:1.4rem; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:0.9rem; margin-bottom:20px; }
+  .panel { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; margin-bottom:16px; }
+  .panel h2 { font-size:0.9rem; margin:0 0 12px; color:var(--muted); text-transform:uppercase; letter-spacing:0.05em; }
+  label { display:block; font-size:0.85rem; color:var(--muted); margin:12px 0 4px; }
+  label:first-of-type { margin-top:0; }
+  input { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:9px 11px; font-size:0.95rem; }
+  .hint { font-size:0.78rem; color:var(--muted); margin-top:5px; line-height:1.4; }
+  button { width:100%; background:var(--accent); color:#14181f; border:0; border-radius:8px; padding:11px; font-size:1rem; font-weight:600; cursor:pointer; }
+  button:hover { filter:brightness(1.1); }
+  .msg { font-size:0.85rem; margin-top:10px; min-height:1.2em; }
+  .msg.ok { color:var(--ok); } .msg.bad { color:var(--bad); }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>meat-monitor</h1>
+    <div class="sub">First-run setup — create your admin password and connect your grill.</div>
+
+    <div class="panel">
+      <h2>Admin password</h2>
+      <label for="pw">Password</label>
+      <input type="password" id="pw" autocomplete="new-password" placeholder="at least 8 characters">
+      <label for="pw2">Confirm password</label>
+      <input type="password" id="pw2" autocomplete="new-password">
+      <div class="hint">This protects your dashboard and control API. It is stored hashed and cannot be recovered — don't lose it.</div>
+    </div>
+
+    <div class="panel" id="grillPanel">
+      <h2>Your grill</h2>
+      <div id="boardField">
+        <label for="board">Board ID</label>
+        <input type="text" id="board" placeholder="LBL-XXXXXXX" autocomplete="off">
+        <div class="hint">The board ID is the name your grill advertises over Bluetooth (e.g. LBL-XXXXXXX, or PBV2-… for Pit Boss). Find it in the Louisiana Grills / Pit Boss app's Bluetooth or device scan, or with any BLE scanner app (nRF Connect, LightBlue) near the grill. It advertises even when the grill is off.</div>
+      </div>
+      <div id="modelField">
+        <label for="model">Model</label>
+        <input type="text" id="model" list="modelList" placeholder="e.g. LG1200BL" autocomplete="off">
+        <datalist id="modelList"></datalist>
+        <div class="hint">Start typing to filter the supported models, or enter one manually.</div>
+      </div>
+    </div>
+
+    <button id="go" onclick="submitSetup()">Finish setup</button>
+    <div class="msg" id="msg"></div>
+  </div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let needsGrill = true;
+
+async function init() {
+  try {
+    const st = await fetch("/api/setup-status").then(r => r.json());
+    needsGrill = !(st.has_board_id && st.has_model);
+    if (!needsGrill) {
+      $("grillPanel").classList.add("hidden");
+    } else {
+      if (st.has_board_id) $("boardField").classList.add("hidden");
+      if (st.has_model) $("modelField").classList.add("hidden");
+      if (!st.has_model) {
+        try {
+          const models = await fetch("/api/models").then(r => r.json());
+          $("modelList").innerHTML = models
+            .map(m => `<option value="${m.name}">${m.meat_probes ? m.meat_probes + " probes" : ""}${m.control_board ? " · " + m.control_board : ""}</option>`)
+            .join("");
+        } catch (e) { /* catalog unavailable; free-text still works */ }
+      }
+    }
+  } catch (e) {
+    $("msg").textContent = "could not load setup status";
+    $("msg").className = "msg bad";
+  }
+}
+
+async function submitSetup() {
+  const msg = $("msg");
+  const pw = $("pw").value, pw2 = $("pw2").value;
+  if (pw.length < 8) { msg.textContent = "password must be at least 8 characters"; msg.className = "msg bad"; return; }
+  if (pw !== pw2) { msg.textContent = "passwords do not match"; msg.className = "msg bad"; return; }
+  const body = { password: pw };
+  if (needsGrill) {
+    if (!$("boardField").classList.contains("hidden")) {
+      body.board_id = $("board").value.trim();
+      if (!body.board_id) { msg.textContent = "board ID is required"; msg.className = "msg bad"; return; }
+    }
+    if (!$("modelField").classList.contains("hidden")) {
+      body.grill_model = $("model").value.trim();
+      if (!body.grill_model) { msg.textContent = "enter a model"; msg.className = "msg bad"; return; }
+    }
+  }
+  msg.textContent = "saving…"; msg.className = "msg";
+  try {
+    const r = await fetch("/api/setup", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) { msg.textContent = "setup complete — redirecting…"; msg.className = "msg ok"; setTimeout(() => location = "/", 600); }
+    else { msg.textContent = d.detail || ("error " + r.status); msg.className = "msg bad"; }
+  } catch (e) { msg.textContent = "request failed"; msg.className = "msg bad"; }
+}
+
+init();
+</script>
+</body>
+</html>

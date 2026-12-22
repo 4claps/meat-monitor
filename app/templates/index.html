@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>meat-monitor</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c2330; --border: #2d333b;
+    --text: #e6edf3; --muted: #8b949e; --accent: #ff7b39; --ok: #3fb950;
+    --bad: #f85149; --probe1: #58a6ff; --probe2: #bc8cff; --set: #d29922;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding: 16px; max-width: 1100px; margin-left: auto; margin-right: auto;
+  }
+  header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  h1 { font-size: 1.3rem; margin: 0; }
+  .status { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .pill { padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; border: 1px solid var(--border); background: var(--panel); }
+  .pill.ok { color: var(--ok); border-color: var(--ok); }
+  .pill.bad { color: var(--bad); border-color: var(--bad); }
+  .banner { background: var(--panel); border: 1px solid var(--set); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; font-size: 0.9rem; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+  .card .label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; }
+  .card .value { font-size: 2.4rem; font-weight: 700; line-height: 1.1; margin-top: 4px; }
+  .card .sub { color: var(--muted); font-size: 0.8rem; margin-top: 2px; }
+  .value.grill { color: var(--accent); } .value.set { color: var(--set); }
+  .value.p1 { color: var(--probe1); } .value.p2 { color: var(--probe2); }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .panel h2 { font-size: 1rem; margin: 0 0 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+  .chart-wrap { position: relative; height: 320px; }
+  .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+  .ctrl { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+  .ctrl h3 { margin: 0 0 8px; font-size: 0.9rem; }
+  .row { display: flex; gap: 8px; }
+  input[type=number] {
+    flex: 1; min-width: 0; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 1rem;
+  }
+  button {
+    background: var(--accent); color: #14181f; border: 0; border-radius: 8px;
+    padding: 8px 14px; font-size: 0.95rem; font-weight: 600; cursor: pointer;
+  }
+  button.secondary { background: var(--panel2); color: var(--text); border: 1px solid var(--border); }
+  button.danger { background: var(--bad); color: #fff; }
+  button:hover { filter: brightness(1.1); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .msg { font-size: 0.8rem; margin-top: 6px; min-height: 1em; }
+  .msg.ok { color: var(--ok); } .msg.bad { color: var(--bad); }
+  ul.alerts { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; }
+  ul.alerts li { padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
+  ul.alerts li .time { color: var(--muted); font-size: 0.75rem; margin-right: 8px; }
+  .empty { color: var(--muted); font-size: 0.9rem; }
+  footer { color: var(--muted); font-size: 0.75rem; text-align: center; margin-top: 8px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>meat-monitor</h1>
+    <div class="status">
+      <span class="pill" id="modelPill">—</span>
+      <span class="pill" id="connPill">connecting…</span>
+      <span class="pill" id="updatePill">updated: never</span>
+      <button class="secondary" onclick="logout()" style="padding:4px 12px;font-size:0.8rem;">Log out</button>
+    </div>
+  </header>
+
+  <div class="banner" id="readOnlyBanner" style="display:none;">
+    <strong>Read-only mode</strong> — grill control is disabled. Temperatures still log and graph.
+  </div>
+
+  <section class="cards">
+    <div class="card"><div class="label">Grill Temp</div><div class="value grill" id="grillTemp">--</div><div class="sub" id="grillSub">&nbsp;</div></div>
+    <div class="card"><div class="label">Setpoint</div><div class="value set" id="setTemp">--</div><div class="sub">&nbsp;</div></div>
+    <div class="card"><div class="label">Probe 1</div><div class="value p1" id="p1Temp">--</div><div class="sub" id="p1Sub">&nbsp;</div></div>
+    <div class="card"><div class="label">Probe 2</div><div class="value p2" id="p2Temp">--</div><div class="sub" id="p2Sub">&nbsp;</div></div>
+  </section>
+
+  <section class="panel">
+    <h2>History (last 24h)</h2>
+    <div class="chart-wrap"><canvas id="chart"></canvas></div>
+  </section>
+
+  <section class="panel" id="controlsPanel">
+    <h2>Controls</h2>
+    <div class="controls">
+      <div class="ctrl">
+        <h3>Grill Temperature</h3>
+        <div class="row">
+          <input type="number" id="tempInput" min="180" max="600" step="5" placeholder="360">
+          <button onclick="setGrillTemp()">Set</button>
+        </div>
+        <div class="msg" id="tempMsg"></div>
+      </div>
+      <div class="ctrl">
+        <h3>Probe 1 Target</h3>
+        <div class="row">
+          <input type="number" id="p1Input" min="40" max="250" step="5" placeholder="165">
+          <button onclick="setProbe(1)">Set</button>
+        </div>
+        <div class="msg" id="p1Msg"></div>
+      </div>
+      <div class="ctrl">
+        <h3>Probe 2 Target</h3>
+        <div class="row">
+          <input type="number" id="p2Input" min="40" max="250" step="5" placeholder="165">
+          <button onclick="setProbe(2)">Set</button>
+        </div>
+        <div class="msg" id="p2Msg"></div>
+      </div>
+      <div class="ctrl">
+        <h3>Power</h3>
+        <div class="row">
+          <button class="secondary" onclick="setPower('on')">Light grill</button>
+          <button class="danger" onclick="setPower('off')">Turn off</button>
+        </div>
+        <div class="msg" id="powerMsg"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Alerts</h2>
+    <ul class="alerts" id="alertList"><li class="empty">No alerts yet.</li></ul>
+  </section>
+
+  <footer>Reading live state from the grill over the Dansons cloud relay. Control commands are sent to the grill.</footer>
+
+<script>
+let chart = null;
+const $ = (id) => document.getElementById(id);
+
+function fmt(t, unit) { return (t === null || t === undefined) ? "--" : `${t}${unit}`; }
+
+async function loadConfig() {
+  try {
+    const r = await fetch("/api/config");
+    if (r.status === 401) { location = "/login"; return; }
+    const c = await r.json();
+    if (c.grill_model) $("modelPill").textContent = c.grill_model;
+    if (!c.control_enabled) {
+      $("readOnlyBanner").style.display = "block";
+      document.querySelectorAll("#controlsPanel button, #controlsPanel input").forEach(el => el.disabled = true);
+      $("controlsPanel").style.opacity = "0.55";
+    }
+  } catch (e) { /* ignore */ }
+}
+
+async function loadState() {
+  try {
+    const r = await fetch("/api/state");
+    if (r.status === 401) { location = "/login"; return; }
+    const d = await r.json();
+    const s = d.state || {};
+    const unit = s.isFahrenheit === false ? "°C" : "°F";
+    const conn = $("connPill");
+    conn.textContent = d.connected ? "connected" : "disconnected";
+    conn.className = "pill " + (d.connected ? "ok" : "bad");
+    $("updatePill").textContent = d.last_update ? ("updated: " + new Date(d.last_update * 1000).toLocaleTimeString()) : "updated: never";
+
+    $("grillTemp").textContent = fmt(s.grillTemp, unit);
+    $("setTemp").textContent = fmt(s.grillSetTemp, unit);
+    $("p1Temp").textContent = fmt(s.p1Temp, unit);
+    $("p2Temp").textContent = fmt(s.p2Temp, unit);
+    $("grillSub").textContent = d.last_error ? ("error: " + d.last_error) : (s.moduleIsOn ? "heating" : "idle");
+    $("p1Sub").textContent = s.p1Target ? ("target " + s.p1Target + unit) : "no target";
+    $("p2Sub").textContent = s.p2Target ? ("target " + s.p2Target + unit) : "no target";
+  } catch (e) {
+    const conn = $("connPill");
+    conn.textContent = "api unreachable";
+    conn.className = "pill bad";
+  }
+}
+
+async function loadHistory() {
+  try {
+    const r = await fetch("/api/history?hours=24");
+    if (r.status === 401) { location = "/login"; return; }
+    const rows = await r.json();
+    if (!rows.length) return;
+    // Downsample to ~300 points for readability.
+    const step = Math.max(1, Math.floor(rows.length / 300));
+    const pts = rows.filter((_, i) => i % step === 0);
+    const labels = pts.map(p => new Date(p.ts * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}));
+    const ds = (key, color) => ({
+      label: key, data: pts.map(p => p[key]), borderColor: color,
+      backgroundColor: color, tension: 0.25, pointRadius: 0, borderWidth: 2, spanGaps: true,
+    });
+    const data = {
+      labels,
+      datasets: [
+        ds("grill_temp", "#ff7b39"),
+        ds("grill_set_temp", "#d29922"),
+        ds("p1_temp", "#58a6ff"),
+        ds("p2_temp", "#bc8cff"),
+      ],
+    };
+    if (chart) { chart.data = data; chart.update("none"); return; }
+    chart = new Chart($("chart"), {
+      type: "line", data,
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        interaction: { mode: "index", intersect: false },
+        scales: {
+          x: { ticks: { color: "#8b949e", maxTicksLimit: 8 }, grid: { color: "#2d333b" } },
+          y: { ticks: { color: "#8b949e" }, grid: { color: "#2d333b" } },
+        },
+        plugins: { legend: { labels: { color: "#e6edf3" } } },
+      },
+    });
+  } catch (e) { /* ignore */ }
+}
+
+async function loadAlerts() {
+  try {
+    const r = await fetch("/api/alerts?limit=30");
+    if (r.status === 401) { location = "/login"; return; }
+    const rows = await r.json();
+    const ul = $("alertList");
+    if (!rows.length) { ul.innerHTML = '<li class="empty">No alerts yet.</li>'; return; }
+    ul.innerHTML = rows.map(a =>
+      `<li><span class="time">${new Date(a.ts * 1000).toLocaleString()}</span>${a.message}</li>`
+    ).join("");
+  } catch (e) { /* ignore */ }
+}
+
+async function post(url, body, msgId) {
+  const msg = $(msgId);
+  msg.textContent = "sending…"; msg.className = "msg";
+  try {
+    const r = await fetch(url, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+    if (r.status === 401) { location = "/login"; return; }
+    const d = await r.json();
+    if (r.ok) { msg.textContent = "ok"; msg.className = "msg ok"; loadState(); }
+    else { msg.textContent = d.detail || ("error " + r.status); msg.className = "msg bad"; }
+  } catch (e) { msg.textContent = "request failed"; msg.className = "msg bad"; }
+}
+
+function setGrillTemp() {
+  const t = parseInt($("tempInput").value, 10);
+  if (!t) { $("tempMsg").textContent = "enter a temperature"; $("tempMsg").className = "msg bad"; return; }
+  post("/api/control/temp", {temp: t}, "tempMsg");
+}
+function setProbe(probe) {
+  const t = parseInt($("p" + probe + "Input").value, 10);
+  if (!t) { $("p" + probe + "Msg").textContent = "enter a temperature"; $("p" + probe + "Msg").className = "msg bad"; return; }
+  post("/api/control/probe", {probe, temp: t}, "p" + probe + "Msg");
+}
+function setPower(action) {
+  const label = action === "on" ? "LIGHT the grill (starts a fire)" : "TURN OFF the grill";
+  if (!confirm(label + "?")) return;
+  const body = { action };
+  if (action === "on") body.confirm = true;  // backend refuses to ignite without this
+  post("/api/control/power", body, "powerMsg");
+}
+async function logout() {
+  try { await fetch("/api/logout", { method: "POST" }); } catch (e) { /* ignore */ }
+  location = "/login";
+}
+
+loadConfig(); loadState(); loadHistory(); loadAlerts();
+setInterval(loadState, 5000);
+setInterval(loadHistory, 60000);
+setInterval(loadAlerts, 15000);
+</script>
+</body>
+</html>
