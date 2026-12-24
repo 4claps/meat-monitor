@@ -32,10 +32,14 @@ PAUSE_SECONDS = 300          # auto-resume after 5 minutes
 RETRY_GIVEUP_SECONDS = 600   # stop retrying 10 minutes after the deadline
 _COMMAND_TIMEOUT = 15        # a grill command must never hang the poll loop
 _FALLBACK_HOLD_TEMP_F = 180  # model minimum (F) when the catalog can't tell us
+_SETPOINT_TOLERANCE = 5      # pytboss snaps to accepted setpoints + floors Celsius conversions
+_COMMAND_CONFIRM_WINDOW = 60 # seconds; how long we keep trusting our own commanded value
 
 # --- module state (one process: uvicorn + the poll loop share it) ---
 _last_commanded: int | None = None   # last setpoint we successfully commanded
 _last_commanded_ts: float = 0.0      # when we commanded it
+_hold_command_ts: float = 0.0        # when we commanded the pause hold temp
+_hold_confirmed_ts: float = 0.0      # when a reading newer than the hold command confirmed it
 _alerts = None                       # AlertEngine, bound by main.py at startup
 _lock: asyncio.Lock | None = None
 _lock_loop = None
@@ -93,14 +97,25 @@ async def _command(monitor, temp: int) -> None:
 def effective_setpoint(monitor) -> int | None:
     """Best guess of the setpoint the grill is targeting right now.
 
-    Our own last commanded value wins while it is newer than the grill's last
-    successful reading (the grill lags a command); otherwise we trust the
-    reading. This stops a pause started immediately after a resume or a temp
-    change from saving a stale setpoint.
+    After we command a setpoint the grill lags, so a reading that is merely
+    newer than the command may still show the old value. We therefore keep using
+    our commanded value until a reading actually matches it (within pytboss
+    rounding tolerance). A time limit (_COMMAND_CONFIRM_WINDOW) means a change
+    made at the grill is still picked up even if our command is never confirmed.
+    This stops a pause started right after a resume or temp change from saving a
+    stale setpoint.
     """
-    if _last_commanded is not None and _last_commanded_ts > (monitor.last_update or 0):
-        return _last_commanded
-    return (monitor.last_state or {}).get("grillSetTemp")
+    reported = (monitor.last_state or {}).get("grillSetTemp")
+    if reported is not None and reported > 900:  # unknown-value sentinel
+        reported = None
+    if _last_commanded is not None:
+        if time.time() - _last_commanded_ts < _COMMAND_CONFIRM_WINDOW:
+            if reported is not None and abs(reported - _last_commanded) <= _SETPOINT_TOLERANCE:
+                return reported  # a reading confirms what we commanded
+            return _last_commanded  # reading is stale/lagging; keep our value
+        # Window expired without confirmation: trust the reading so a change at
+        # the grill is still picked up.
+    return reported
 
 
 # --- pause state ---
@@ -177,15 +192,36 @@ def _live(monitor) -> bool:
 
 
 def _externally_changed(monitor) -> bool:
-    """True when the grill reports a setpoint that is neither the hold temp we
-    commanded nor the setpoint we saved, i.e. someone changed it at the grill.
-    Both expected values are allowed because the grill lags our own command."""
+    """True when the grill reports a setpoint showing someone changed it at the
+    grill itself.
+
+    A reading only counts as evidence once one NEWER than the hold command has
+    confirmed the hold temp, and a later reading then differs from it. A stale
+    reading from before the hold command, or a blank poll, is not evidence, so a
+    lagging grill never gets its pause cancelled. pytboss snaps to accepted
+    setpoints and floors Celsius conversions, so comparisons allow a small
+    tolerance. Side effect: records when a fresh reading confirms the hold.
+    """
+    global _hold_confirmed_ts
     if not is_paused():
         return False
     reported = (monitor.last_state or {}).get("grillSetTemp")
-    if reported is None or reported > 900:
+    if reported is None or reported > 900:  # blank poll: not a reading
         return False
-    return reported not in {_int_setting("pause_hold_temp"), _int_setting("pause_saved_setpoint")}
+    hold = _int_setting("pause_hold_temp")
+    if hold is None:
+        return False
+    ts = monitor.last_update or 0
+    if ts <= _hold_command_ts:  # stale: read before we commanded the hold
+        return False
+    if abs(reported - hold) <= _SETPOINT_TOLERANCE:
+        # A fresh reading confirms the hold temp; remember when.
+        if ts > _hold_confirmed_ts:
+            _hold_confirmed_ts = ts
+        return False
+    # A fresh reading differs from the hold. Only an external change if the hold
+    # had already been confirmed by an earlier fresh reading.
+    return _hold_confirmed_ts > 0 and ts > _hold_confirmed_ts
 
 
 async def _alert(kind: str, message: str) -> None:
@@ -206,6 +242,7 @@ async def start(monitor, grill_model: str) -> dict:
     command definitely was not sent. After a timeout the grill may already be
     at the hold temp, so the pause stays armed either way.
     """
+    global _hold_command_ts, _hold_confirmed_ts
     async with get_lock():
         if is_paused():
             raise ValueError("already paused")
@@ -222,6 +259,8 @@ async def start(monitor, grill_model: str) -> dict:
         db.set_setting("pause_hold_temp", str(int(hold)))
         db.set_setting("pause_unit", unit)
         db.set_setting("pause_deadline", str(time.time() + PAUSE_SECONDS))
+        _hold_command_ts = time.time()
+        _hold_confirmed_ts = 0.0
         try:
             await asyncio.wait_for(_command(monitor, hold), timeout=_COMMAND_TIMEOUT)
         except asyncio.TimeoutError:
@@ -266,9 +305,11 @@ async def auto_resume(monitor) -> None:
       the grill; don't stomp on it).
     - Before the deadline -> do nothing.
     - At the deadline with control disabled -> send nothing, clear, alert.
-    - At the deadline, reachable -> restore the setpoint under a timeout.
-    - At the deadline, unreachable -> keep the pause, retry, alert once; give up
-      RETRY_GIVEUP_SECONDS after the deadline with a final "not restored" alert.
+    - Past the grace window (e.g. the app was down) -> send nothing, clear,
+      alert; never send a stale setpoint hours later.
+    - At the deadline, reachable -> restore under a timeout. If the command keeps
+      failing, or the grill is unreachable, keep the pause, retry, alert once,
+      and give up with a final "not restored" alert after the grace window.
     """
     async with get_lock():
         if not is_paused():
@@ -297,27 +338,40 @@ async def auto_resume(monitor) -> None:
             cancel("nothing to restore")
             return
 
-        if not _live(monitor):
-            # Unreachable at the deadline: keep the pause and retry, alerting
-            # once, then give up after the grace window with a clear warning.
-            if not db.get_setting("pause_retry_since"):
-                db.set_setting("pause_retry_since", str(now))
-                await _alert("pause_stalled",
-                             "meat-monitor: the pause timer ended but the grill is unreachable. "
-                             "I'll keep retrying to restore your setpoint.")
-            elif now - _deadline() > RETRY_GIVEUP_SECONDS:
-                cancel("auto-resume gave up")
-                await _alert("pause_not_restored",
-                             "meat-monitor: I could not restore your setpoint after 10 minutes "
-                             f"(grill unreachable). The grill may be left at the pause temperature ({hold}{unit}). "
-                             "Please set it manually.")
+        # Grace window passed (e.g. the app was down past the deadline): never
+        # send a stale setpoint. Clear and tell the user it was not restored.
+        if now - _deadline() > RETRY_GIVEUP_SECONDS:
+            cancel("auto-resume: grace window passed before restore")
+            await _alert("pause_not_restored",
+                         "meat-monitor: the pause ended a while ago and I missed the window to restore "
+                         f"your setpoint (I was likely down). Nothing was sent. The grill may be at the "
+                         f"pause temperature ({hold}{unit}). Please set it manually.")
             return
 
-        try:
-            await asyncio.wait_for(_command(monitor, saved), timeout=_COMMAND_TIMEOUT)
+        # Try to restore. A failure (unreachable grill, or a command that keeps
+        # erroring or timing out) uses the same retry + alert rules.
+        reachable = _live(monitor)
+        restored = False
+        if reachable:
+            try:
+                await asyncio.wait_for(_command(monitor, saved), timeout=_COMMAND_TIMEOUT)
+                restored = True
+            except asyncio.TimeoutError:
+                log.warning("auto-resume command timed out; will retry")
+            except Exception as e:  # noqa: BLE001 - grill not accepting commands; retry
+                log.warning("auto-resume failed (%s); will retry", e)
+
+        if restored:
             cancel("auto-resume restored")
             log.info("pause auto-resume: restored %s%s", saved, unit)
-        except asyncio.TimeoutError:
-            log.warning("auto-resume command timed out; will retry")
-        except Exception as e:  # noqa: BLE001 - grill unreachable; retry next tick
-            log.warning("auto-resume failed (%s); will retry", e)
+            return
+
+        # Not restored: alert on the first failure. The grace-window check above
+        # clears the pause and sends the final alert once the window passes.
+        if not db.get_setting("pause_retry_since"):
+            db.set_setting("pause_retry_since", str(now))
+            reason = ("the grill is unreachable" if not reachable
+                      else "the grill is not accepting the restore command")
+            await _alert("pause_stalled",
+                         f"meat-monitor: the pause timer ended but {reason}. "
+                         "I'll keep retrying to restore your setpoint.")

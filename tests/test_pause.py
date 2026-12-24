@@ -102,6 +102,8 @@ def reset():
     db.set_setting("control_enabled", "true")
     pause._last_commanded = None
     pause._last_commanded_ts = 0.0
+    pause._hold_command_ts = 0.0
+    pause._hold_confirmed_ts = 0.0
     pause._alerts = None
 
 
@@ -291,14 +293,21 @@ try:
     run_test("bug1a_temp_cancels_pause", t_bug1a)
 
     def t_bug1b():
-        # Bug 1b: if the grill reports a setpoint that is neither our hold nor
-        # our saved value (someone changed it at the grill), drop the pause
-        # instead of restoring over it.
-        m = FakeMonitor(setpoint=275)  # live, reports 275
-        arm_past_deadline(saved="225", hold="180")
-        asyncio.run(pause.auto_resume(m))
-        check("bug1b: external setpoint change cancels the pause", not pause.is_paused())
-        check("bug1b: no setpoint command sent (don't stomp)", m.calls == [], m.calls)
+        # Bug 1b: an external change is only acted on after a fresh reading has
+        # confirmed the hold temp; a later reading that differs then cancels the
+        # pause instead of restoring over it.
+        m = FakeMonitor(setpoint=225)
+        asyncio.run(pause.start(m, "LG1200BL"))   # saved=225, hold=180, commands 180
+        base = time.time()                        # after start, so > _hold_command_ts
+        m.last_state = {"grillSetTemp": 180, "grillTemp": 180, "isFahrenheit": True}
+        m.last_update = base + 1                  # fresh reading confirms the hold
+        asyncio.run(pause.auto_resume(m))         # before deadline -> no-op
+        check("bug1b: hold confirmed, pause still active", pause.is_paused())
+        m.last_state = {"grillSetTemp": 275, "grillTemp": 275, "isFahrenheit": True}
+        m.last_update = base + 2                  # later reading differs
+        asyncio.run(pause.auto_resume(m))         # external change -> cancel
+        check("bug1b: external change after confirmation cancels the pause", not pause.is_paused())
+        check("bug1b: no setpoint command sent (don't stomp)", m.calls == [180], m.calls)
 
     run_test("bug1b_external_change_cancels", t_bug1b)
 
@@ -377,6 +386,77 @@ try:
         check("bug6: banner unit is Celsius", r.get("unit") == "C", r)
 
     run_test("bug6_celsius_conversion", t_bug6)
+
+    # --------------------------------------------- second-review gap tests
+
+    def t_gap_a():
+        # Gap A: a stale reading from BEFORE the hold command must not be taken
+        # for a grill-side change. Set 275 (reading lags at 225), pause before
+        # the next reading, then auto_resume while last_state still says 225.
+        m = FakeMonitor(setpoint=225)             # old reading: 225
+        asyncio.run(pause.set_point(m, 275))      # user sets 275; grill hasn't caught up
+        asyncio.run(pause.start(m, "LG1200BL"))   # pause before the next reading
+        check("gapA: pause saved the commanded 275, not the stale 225",
+              db.get_setting("pause_saved_setpoint") == "275", db.get_setting("pause_saved_setpoint"))
+        asyncio.run(pause.auto_resume(m))         # last_state still says 225 (stale)
+        check("gapA: stale reading does not cancel the pause", pause.is_paused())
+        check("gapA: no command sent on the stale reading", m.calls == [275, 180], m.calls)
+
+    run_test("gapA_stale_reading_no_false_cancel", t_gap_a)
+
+    def t_gap_b():
+        # Gap B: effective_setpoint must not trust a reading that is newer than
+        # our command but still shows the old value. After a resume to 275, a
+        # first reading of 180 (lag) must not make the next pause save 180.
+        m = FakeMonitor(setpoint=275)
+        asyncio.run(pause.start(m, "LG1200BL"))   # saved=275, hold=180
+        asyncio.run(pause.resume(m))              # restores 275
+        m.last_state = {"grillSetTemp": 180, "grillTemp": 180, "isFahrenheit": True}
+        m.last_update = time.time()               # a NEW reading, still showing 180
+        asyncio.run(pause.start(m, "LG1200BL"))   # pause again
+        check("gapB: pause after resume saves commanded 275, not lagging 180",
+              db.get_setting("pause_saved_setpoint") == "275", db.get_setting("pause_saved_setpoint"))
+
+    run_test("gapB_effective_setpoint_lag", t_gap_b)
+
+    def t_gap_c():
+        # Gap C: grill live but the restore command keeps failing -> alert on the
+        # first failure (pre-fix code retried silently forever, no alert).
+        class FailMonitor(FakeMonitor):
+            async def set_grill_temp(self, temp):
+                raise ConnectionError("grill not accepting commands")
+        m = FailMonitor(setpoint=225)
+        arm_past_deadline(saved="225", hold="180")
+        fa = FakeAlerts()
+        if hasattr(pause, "bind_alerts"):
+            pause.bind_alerts(fa)
+        asyncio.run(pause.auto_resume(m))
+        check("gapC: alert sent when restore keeps failing", len(fa.fired) >= 1, fa.fired)
+        check("gapC: pause kept for retry (not silently cleared)", pause.is_paused())
+        check("gapC: no successful restore command landed", m.calls == [], m.calls)
+
+    run_test("gapC_restore_failure_alerts", t_gap_c)
+
+    def t_gap_d():
+        # Gap D: the app was down past the deadline and comes back hours later.
+        # It must NOT send the stale saved setpoint; the 10-minute limit is
+        # checked first, then the pause is cleared with a final alert.
+        m = FakeMonitor(setpoint=225)             # live
+        db.set_setting("pause_active", "true")
+        db.set_setting("pause_saved_setpoint", "225")
+        db.set_setting("pause_hold_temp", "180")
+        db.set_setting("pause_unit", "F")
+        db.set_setting("pause_deadline", str(time.time() - 7200))   # 2 hours past
+        fa = FakeAlerts()
+        if hasattr(pause, "bind_alerts"):
+            pause.bind_alerts(fa)
+        asyncio.run(pause.auto_resume(m))
+        check("gapD: nothing sent after the grace window passed", m.calls == [], m.calls)
+        check("gapD: pause cleared", not pause.is_paused())
+        check("gapD: final not-restored alert sent",
+              any(k == "pause_not_restored" for k, _ in fa.fired), fa.fired)
+
+    run_test("gapD_grace_window_passed", t_gap_d)
 
 finally:
     passed = sum(results)
