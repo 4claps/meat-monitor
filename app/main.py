@@ -5,7 +5,7 @@ import time
 
 import uvicorn
 
-from . import config, db, metrics, settings, web
+from . import config, db, metrics, pause, settings, web
 from .alerts import AlertEngine
 from .grill import GrillMonitor
 
@@ -69,6 +69,9 @@ async def poll_loop(alerts: AlertEngine, interval: float) -> None:
                 await alerts.check(state)
                 metrics.update_from_state(state)
             metrics.grill_connected.set(1 if monitor.connected else 0)
+            # Auto-resume a soft pause once its timer expires (guarded: only
+            # restores while the grill is live, never re-ignites an off grill).
+            await pause.auto_resume(monitor)
             # Optionally ask the grill to push fast (every 5s for 5 min). Off by default.
             if config.FAST_UPDATE_EVERY > 0 and time.monotonic() - last_fast >= config.FAST_UPDATE_EVERY:
                 try:
@@ -97,6 +100,7 @@ async def main() -> None:
         db, config.ALERT_NTFY_TOPIC, config.ALERT_WEBHOOK_URL, config.ALERT_COOLDOWN
     )
     web.alerts = alerts
+    pause.bind_alerts(alerts)  # pause auto-resume alerts on stall / give-up
     # web.monitor is created and managed by poll_loop once a grill is configured.
 
     if settings.is_onboarded():

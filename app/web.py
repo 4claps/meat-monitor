@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel
 
-from . import auth, catalog, db, settings
+from . import auth, catalog, db, pause, settings
 
 log = logging.getLogger("web")
 
@@ -188,6 +188,7 @@ def api_state(_: bool = Depends(require_session)):
         "last_update": m.last_update if m else 0,
         "poll_count": m.poll_count if m else 0,
         "empty_count": m.empty_count if m else 0,
+        "pause": pause.status(),
         "now": time.time(),
     }
 
@@ -225,7 +226,9 @@ async def control_temp(body: TempBody, _: bool = Depends(require_session)):
     _require_control()
     m = _require_monitor()
     try:
-        await m.set_grill_temp(body.temp)
+        # set_point cancels any active pause: a manual set makes the saved
+        # setpoint stale, and the timer must not later stomp on it.
+        await pause.set_point(m, body.temp)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"grill control failed: {e}")
     return {"ok": True}
@@ -263,14 +266,46 @@ async def control_power(body: PowerBody, _: bool = Depends(require_session)):
         raise HTTPException(400, "ignition requires confirm=true")
     m = _require_monitor()
     try:
-        if body.action == "on":
-            await m.turn_on()
-        elif body.action == "off":
-            await m.turn_off()
-        else:
-            raise HTTPException(400, "action must be 'on' or 'off'")
+        async with pause.get_lock():
+            if body.action == "on":
+                await m.turn_on()
+            elif body.action == "off":
+                await m.turn_off()
+                # A power-off cancels the pause: we must not later restore a
+                # setpoint to a grill that was just switched off. This app's own
+                # power-off is the reliable "it's off" signal we get, because the
+                # grill's moduleIsOn flag is never populated (see app/pause.py).
+                pause.cancel("grill turned off")
+            else:
+                raise HTTPException(400, "action must be 'on' or 'off'")
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"grill control failed: {e}")
     return {"ok": True}
+
+
+@app.post("/api/control/pause")
+async def control_pause(_: bool = Depends(require_session)):
+    _require_control()
+    m = _require_monitor()
+    try:
+        result = await pause.start(m, settings.get("grill_model"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"grill control failed: {e}")
+    return {"ok": True, **result}
+
+
+@app.post("/api/control/resume")
+async def control_resume(_: bool = Depends(require_session)):
+    _require_control()
+    m = _require_monitor()
+    try:
+        result = await pause.resume(m)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"grill control failed: {e}")
+    return {"ok": True, **result}
