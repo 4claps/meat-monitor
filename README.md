@@ -140,17 +140,19 @@ What pause does, and its limits:
   later, it gives up and alerts that your setpoint was **not** restored.
 - On a Celsius grill the hold temperature is converted to Celsius (the catalog
   minimum is in Fahrenheit), and a pause never raises your setpoint.
-- **Limitation:** meat-monitor can tell whether the grill is reachable and
-  reporting, not whether it is actually fired on (this firmware never populates
-  an on/off flag). A grill switched off by hand but still reporting cannot be
-  told apart from one that is on, so an unattended auto-resume may command it.
+- **On/off is detected.** The grill reports a power flag that meat-monitor
+  decodes, so it knows whether the grill is fired on, not merely reachable. It
+  refuses to start a pause on a grill that is known to be off, and an
+  auto-resume sends nothing to one that is known to be off (it clears the pause
+  and alerts instead). Until the flag is known it falls back to reachability.
   Powering off from the dashboard does cancel the pause.
 
 ## Metrics + Grafana
 
 `GET /metrics` (open, no auth) exposes `grill_temp_fahrenheit`,
 `grill_set_temp_fahrenheit`, `grill_probe_temp_fahrenheit{probe}`,
-`grill_probe_target_fahrenheit{probe}`, and `grill_connected` (0/1 relay link).
+`grill_probe_target_fahrenheit{probe}`, `grill_connected` (0/1 relay link), and
+`grill_on` (0/1 power state, absent until the flag is known).
 Values are normalized to Fahrenheit even if the grill reports Celsius. Scrape it
 with any Prometheus.
 
@@ -164,9 +166,11 @@ GRAFANA_URL=http://localhost:3000 PROMETHEUS_URL=http://localhost:9090 \
 
 ## Notes
 
-- When the grill is off the relay may return the last known state. The reliable
-  liveness signals are probe temps going `null` and the `grill_connected` metric
-  (this firmware never populates an on/off flag, so there is no ON/OFF indicator).
+- When the grill is off the relay may keep returning the last known state, so
+  the dashboard labels those temps as last known. The power state itself is the
+  `grill_on` metric (absent until known) and the dashboard's power pill;
+  `grill_connected` is only the relay link, and probe temps going `null` are a
+  liveness hint.
 - Control commands are sent to the grill. "Light grill" starts a fire. Use care.
 - State is stored in SQLite at `/data/grill.db` in a Docker volume (`grill-data`),
   so it survives container rebuilds.

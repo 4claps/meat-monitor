@@ -43,9 +43,15 @@ class GrillMonitor:
         self.poll_count: int = 0
         self.empty_count: int = 0
         self._module_on: bool | None = None  # last decoded power flag
+        self._board_name: str | None = None  # resolved control board (set in start)
+        self._power_detect_logged = False     # log-once flag for power-detection errors
 
     async def start(self) -> None:
         await self._boss.start()
+        try:
+            self._board_name = self._boss.spec.control_board.name
+        except Exception:  # noqa: BLE001 - board name is best-effort
+            self._board_name = None
         self._arm_status_capture()
         log.info("grill connection started")
 
@@ -90,11 +96,11 @@ class GrillMonitor:
 
     @staticmethod
     def decode_module_on(sc11) -> bool | None:
-        """Decode the power flag from a raw FE0B frame.
+        """Decode the power flag from a raw LBL FE0B frame.
 
-        True = on, False = off, None = unknown (frame absent / malformed / too
-        short). Byte 21 counts from the start of the frame including the FE0B
-        header, matching the vendor parser's `parts[21] === 1`.
+        Byte 21 (counted from the start of the frame, FE0B header included) is
+        the power flag: 1 = fired on, 2 = off. Anything else -- or an absent /
+        malformed / too-short frame -- is unknown (None), never assumed "off".
         """
         if not sc11 or not isinstance(sc11, str):
             return None
@@ -107,21 +113,34 @@ class GrillMonitor:
             return None
         if len(parts) <= _MODULE_ON_OFFSET:
             return None
-        return parts[_MODULE_ON_OFFSET] == 1
+        val = parts[_MODULE_ON_OFFSET]
+        if val == 1:
+            return True
+        if val == 2:
+            return False
+        return None
 
     def _apply_power_state(self, st: dict, sc11) -> None:
-        """Put the decoded power flag into the state dict.
+        """Put the power flag into the state dict without clobbering pytboss.
 
-        `sc11` is this poll's captured raw FE0B frame (None if the firmware
-        blanked it, e.g. right after a command); in that case the last known
-        flag is carried forward instead of flapping the dashboard on/off.
+        pytboss parses moduleIsOn correctly for most boards (their status frame
+        is long enough to clear its length guard). When it supplied a value,
+        keep it. Byte 21 is only the power flag on LBL -- on the other boards it
+        is unrelated data -- so the byte-21 fallback runs only on LBL and only
+        when pytboss gave nothing (its 40-byte frame is discarded there).
+        `sc11` is this poll's captured raw FE0B frame; when the firmware blanked
+        it, the last known flag is carried forward instead of flapping.
         """
+        if st.get("moduleIsOn") is not None:
+            self._module_on = st["moduleIsOn"]  # pytboss parsed it; trust it
+            return
+        if self._board_name != "LBL":
+            return  # not LBL and pytboss gave nothing: unknown, do not guess
         decoded = self.decode_module_on(sc11)
+        if decoded is None:
+            decoded = self._module_on  # carry forward across a blanked frame
         if decoded is not None:
             self._module_on = decoded
-        elif self._module_on is not None:
-            decoded = self._module_on
-        if decoded is not None:
             st["moduleIsOn"] = decoded
 
     async def poll(self, timeout: float = 8) -> dict | None:
@@ -139,7 +158,16 @@ class GrillMonitor:
             self.empty_count += 1
             self.last_error = None
             return None
-        self._apply_power_state(st, _SC11_HOLDER["frame"])
+        # Power detection must never take temperature polling down with it: a
+        # failure here is logged once and reported as unknown, not raised.
+        try:
+            self._apply_power_state(st, _SC11_HOLDER["frame"])
+            self._power_detect_logged = False
+        except Exception as e:  # noqa: BLE001 - any power-detection failure
+            if not self._power_detect_logged:
+                self._power_detect_logged = True
+                log.warning("power detection failed; reporting unknown (temps continue): %s", e)
+            st.pop("moduleIsOn", None)
         self.last_state = dict(st)
         self.last_error = None
         self.last_update = time.time()

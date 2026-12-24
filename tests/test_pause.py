@@ -55,13 +55,15 @@ class FakeMonitor:
     """Stand-in for GrillMonitor: records set_grill_temp / power calls, fakes liveness."""
 
     def __init__(self, setpoint=225, grill_temp=225, connected=True, last_update=None,
-                 is_fahrenheit=True):
+                 is_fahrenheit=True, module_on=None):
         self.last_state = {"grillSetTemp": setpoint, "grillTemp": grill_temp,
                            "isFahrenheit": is_fahrenheit}
         self.connected = connected
         self.last_update = time.time() if last_update is None else last_update
         self.calls = []        # set_grill_temp
         self.power_calls = []  # turn_on / turn_off
+        # Power flag: True = on, False = off, None = unknown (pause reads this).
+        self.module_on = module_on
         # Attributes /api/state reads off the monitor:
         self.last_error = None
         self.poll_count = 0
@@ -457,6 +459,38 @@ try:
               any(k == "pause_not_restored" for k, _ in fa.fired), fa.fired)
 
     run_test("gapD_grace_window_passed", t_gap_d)
+
+    # ------------------------------------------ power-flag (item 3) tests
+
+    def t_start_known_off_refused():
+        # A grill known to be off must not be pausable: dropping its setpoint is
+        # meaningless, and lighting it is not what a pause is for.
+        m = FakeMonitor(setpoint=225, module_on=False)
+        try:
+            asyncio.run(pause.start(m, "LG1200BL"))
+            check("item3: start refuses a known-off grill", False, "no error raised")
+        except ValueError as e:
+            check("item3: start refuses a known-off grill", "off" in str(e), str(e))
+            check("item3: refused start commanded nothing", m.calls == [], m.calls)
+            check("item3: refused start left no pause armed", not pause.is_paused())
+
+    run_test("start_known_off_refused", t_start_known_off_refused)
+
+    def t_auto_resume_known_off():
+        # At the deadline a grill that is LIVE but KNOWN OFF must get nothing:
+        # the pre-item-3 code would restore, and a restore could re-light it.
+        # Instead: send nothing, clear the pause, alert.
+        m = FakeMonitor(setpoint=225, module_on=False)   # connected + reporting
+        arm_past_deadline(saved="225", hold="180")
+        fa = FakeAlerts()
+        pause.bind_alerts(fa)
+        asyncio.run(pause.auto_resume(m))
+        check("item3: live but known-off grill gets no restore command", m.calls == [], m.calls)
+        check("item3: pause cleared", not pause.is_paused())
+        check("item3: not-restored alert sent",
+              any(k == "pause_not_restored" for k, _ in fa.fired), fa.fired)
+
+    run_test("auto_resume_known_off", t_auto_resume_known_off)
 
 finally:
     passed = sum(results)

@@ -192,7 +192,9 @@ async function loadState() {
     $("setTemp").textContent = fmt(s.grillSetTemp, unit);
     $("p1Temp").textContent = fmt(s.p1Temp, unit);
     $("p2Temp").textContent = fmt(s.p2Temp, unit);
-    $("grillSub").textContent = d.last_error ? ("error: " + d.last_error) : (s.moduleIsOn ? "heating" : "idle");
+    $("grillSub").textContent = d.last_error
+      ? ("error: " + d.last_error)
+      : (s.moduleIsOn === true ? "heating" : (s.moduleIsOn === false ? "last known" : "idle"));
     $("p1Sub").textContent = s.p1Target ? ("target " + s.p1Target + unit) : "no target";
     $("p2Sub").textContent = s.p2Target ? ("target " + s.p2Target + unit) : "no target";
   } catch (e) {

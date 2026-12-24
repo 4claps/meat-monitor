@@ -51,15 +51,21 @@ class _Stub:
     """Minimal stand-in exposing just what _apply_power_state touches."""
     decode_module_on = staticmethod(GrillMonitor.decode_module_on)
 
-    def __init__(self):
+    def __init__(self, board="LBL"):
         self._module_on = None
+        self._board_name = board
 
 
-def apply(frame, prior=None):
-    """Run _apply_power_state with a captured frame (or None) and a prior flag."""
-    s = _Stub()
+def apply(frame, prior=None, board="LBL", st=None):
+    """Run _apply_power_state with a captured frame (or None) and a prior flag.
+
+    `st` is the dict the poll loop hands in: normally just temps, but it already
+    carries moduleIsOn when pytboss parsed the status frame itself.
+    """
+    s = _Stub(board)
     s._module_on = prior
-    st = {"grillTemp": 200}
+    if st is None:
+        st = {"grillTemp": 200}
     GrillMonitor._apply_power_state(s, st, frame)
     return st.get("moduleIsOn", "ABSENT")
 
@@ -74,6 +80,9 @@ check("wrong frame (FE0C) -> None", GrillMonitor.decode_module_on("FE0C0000") is
 check("odd-length hex -> None", GrillMonitor.decode_module_on("FE0B0") is None)
 check("too short for byte 21 -> None", GrillMonitor.decode_module_on("FE0B000000") is None)
 check("non-hex bytes -> None", GrillMonitor.decode_module_on("FE0BZZ00") is None)
+# Byte 21 other than 1 or 2 is unknown, never assumed "off" (item 2).
+other_byte = ON_FRAME[:42] + "00" + ON_FRAME[44:]
+check("byte 21 = 0 (not 1/2) -> None, not False", GrillMonitor.decode_module_on(other_byte) is None)
 
 # --- _apply_power_state: fresh decode + carry-forward across a blanked frame ---
 check("apply: on frame sets True", apply(ON_FRAME) is True)
@@ -82,6 +91,14 @@ check("apply: blanked frame carries prior True", apply(None, prior=True) is True
 check("apply: blanked frame carries prior False", apply(None, prior=False) is False)
 check("apply: blanked + no prior leaves key absent", apply(None, prior=None) == "ABSENT")
 check("apply: fresh decode overrides prior", apply(OFF_FRESH, prior=True) is False)
+
+# --- item 1: pytboss's value wins; byte-21 is an LBL-only fallback ---
+check("item1: pytboss moduleIsOn kept even when byte-21 disagrees",
+      apply(OFF_FRESH, st={"moduleIsOn": True, "grillTemp": 200}) is True)
+check("item1: non-LBL + no pytboss value -> unknown, no byte-21 guess",
+      apply(OFF_FRESH, board="PBM") == "ABSENT")
+check("item1: non-LBL keeps pytboss moduleIsOn",
+      apply(OFF_FRESH, board="PBM", st={"moduleIsOn": True, "grillTemp": 200}) is True)
 
 print()
 passed = sum(results)
