@@ -10,15 +10,14 @@ Pausing *reduces* pellet feeding, it does not stop it: an open lid can still
 pull the grill below its minimum, at which point the controller resumes feeding
 to hold that minimum.
 
-Reachability is not "on". The poll loop can only tell whether the grill is
-reachable and reporting (relay connected + a recent successful read). It cannot
-tell whether the grill is actually fired on: this grill's moduleIsOn flag is
-never populated (its 40-byte status frame does not carry it), so it is not used,
-and a grill switched off by hand but still reporting cannot be distinguished
-from one that is on. An unattended auto-resume may therefore command a grill
-that was switched off by hand. A power-off issued through this app *does*
-cancel the pause (see the control_power endpoint). This limit is documented in
-the README.
+Reachability alone is not "on". The poll loop can tell whether the grill is
+reachable and reporting (relay connected + a recent successful read), and the
+grill's power flag (moduleIsOn) tells us whether it is actually fired on. A
+pause refuses to start on a grill that is known to be off, and an auto-resume
+sends nothing to one that is known to be off -- it clears the pause and alerts
+instead. While the power flag is unknown, a reachable grill is still treated as
+able to accept a command (the old behaviour). A power-off issued through this
+app cancels the pause (see the control_power endpoint).
 """
 import asyncio
 import logging
@@ -186,8 +185,9 @@ def _live_window() -> float:
 
 
 def _live(monitor) -> bool:
-    """Reachable and reporting recently. NOT a guarantee the grill is fired on
-    (see the module docstring); it only means a command will likely land."""
+    """Reachable and reporting recently. This says the link is up, not that the
+    grill is fired on -- that is the module_on flag, which auto_resume checks
+    separately before sending a restore (see the module docstring)."""
     return bool(monitor.connected) and (time.time() - (monitor.last_update or 0)) <= _live_window()
 
 
@@ -246,6 +246,11 @@ async def start(monitor, grill_model: str) -> dict:
     async with get_lock():
         if is_paused():
             raise ValueError("already paused")
+        # A grill we know is off cannot be paused: dropping its setpoint would
+        # be meaningless, and lighting it is not what a pause is for. Unknown ->
+        # proceed as before (reachability is the only signal we have).
+        if getattr(monitor, "module_on", None) is False:
+            raise ValueError("the grill is off; light it before pausing")
         current = effective_setpoint(monitor)
         if current is None or current > 900:  # None, or an unknown-value sentinel
             raise ValueError("no current setpoint to save; is the grill on and reporting?")
@@ -305,6 +310,8 @@ async def auto_resume(monitor) -> None:
       the grill; don't stomp on it).
     - Before the deadline -> do nothing.
     - At the deadline with control disabled -> send nothing, clear, alert.
+    - At the deadline with the grill known to be off -> send nothing, clear,
+      alert; a restore command could re-light it.
     - Past the grace window (e.g. the app was down) -> send nothing, clear,
       alert; never send a stale setpoint hours later.
     - At the deadline, reachable -> restore under a timeout. If the command keeps
@@ -336,6 +343,16 @@ async def auto_resume(monitor) -> None:
         saved = _int_setting("pause_saved_setpoint")
         if saved is None:
             cancel("nothing to restore")
+            return
+
+        # Known off: sending a restore command to a grill we know is off could
+        # re-light it. Send nothing, clear the pause, and tell the user.
+        if getattr(monitor, "module_on", None) is False:
+            cancel("grill is known off; not restoring")
+            await _alert("pause_not_restored",
+                         "meat-monitor: the pause timer ended but the grill is off, so I sent "
+                         f"nothing. Your saved setpoint ({saved}{unit}) was not restored. Set it "
+                         "manually when you next light the grill.")
             return
 
         # Grace window passed (e.g. the app was down past the deadline): never

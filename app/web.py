@@ -272,9 +272,9 @@ async def control_power(body: PowerBody, _: bool = Depends(require_session)):
             elif body.action == "off":
                 await m.turn_off()
                 # A power-off cancels the pause: we must not later restore a
-                # setpoint to a grill that was just switched off. This app's own
-                # power-off is the reliable "it's off" signal we get, because the
-                # grill's moduleIsOn flag is never populated (see app/pause.py).
+                # setpoint to a grill that was just switched off. The grill's
+                # power flag is readable now (see app/pause.py), so an
+                # auto-resume also refuses to command a grill known to be off.
                 pause.cancel("grill turned off")
             else:
                 raise HTTPException(400, "action must be 'on' or 'off'")

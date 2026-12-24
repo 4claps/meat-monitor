@@ -64,6 +64,7 @@
     <h1>meat-monitor</h1>
     <div class="status">
       <span class="pill" id="modelPill">—</span>
+      <span class="pill" id="powerPill">power: —</span>
       <span class="pill" id="connPill">connecting…</span>
       <span class="pill" id="updatePill">updated: never</span>
       <button class="secondary" onclick="logout()" style="padding:4px 12px;font-size:0.8rem;">Log out</button>
@@ -181,13 +182,19 @@ async function loadState() {
     const conn = $("connPill");
     conn.textContent = d.connected ? "connected" : "disconnected";
     conn.className = "pill " + (d.connected ? "ok" : "bad");
+    const pp = $("powerPill");
+    if (s.moduleIsOn === true) { pp.textContent = "power: ON"; pp.className = "pill ok"; }
+    else if (s.moduleIsOn === false) { pp.textContent = "power: OFF"; pp.className = "pill bad"; }
+    else { pp.textContent = "power: unknown"; pp.className = "pill"; }
     $("updatePill").textContent = d.last_update ? ("updated: " + new Date(d.last_update * 1000).toLocaleTimeString()) : "updated: never";
 
     $("grillTemp").textContent = fmt(s.grillTemp, unit);
     $("setTemp").textContent = fmt(s.grillSetTemp, unit);
     $("p1Temp").textContent = fmt(s.p1Temp, unit);
     $("p2Temp").textContent = fmt(s.p2Temp, unit);
-    $("grillSub").textContent = d.last_error ? ("error: " + d.last_error) : (s.moduleIsOn ? "heating" : "idle");
+    $("grillSub").textContent = d.last_error
+      ? ("error: " + d.last_error)
+      : (s.moduleIsOn === true ? "heating" : (s.moduleIsOn === false ? "last known" : "idle"));
     $("p1Sub").textContent = s.p1Target ? ("target " + s.p1Target + unit) : "no target";
     $("p2Sub").textContent = s.p2Target ? ("target " + s.p2Target + unit) : "no target";
   } catch (e) {

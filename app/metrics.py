@@ -29,6 +29,24 @@ grill_connected = Gauge(
     "1 when the relay connection to the grill is up, else 0",
 )
 
+# grill_on is created lazily, on the first KNOWN power state. A plain
+# module-level Gauge registers at import and exports its default 0.0, which is
+# indistinguishable from "off" -- so until the state is known the metric would
+# misreport. Creating it on the first real value keeps /metrics honest: grill_on
+# is simply absent until there is something true to say.
+_grill_on: "Gauge | None" = None
+
+
+def _set_grill_on(value: int) -> None:
+    global _grill_on
+    if _grill_on is None:
+        _grill_on = Gauge(
+            "grill_on",
+            "1 when the grill is fired on, 0 when off. Absent until the power "
+            "state is known. Distinct from grill_connected, the relay link.",
+        )
+    _grill_on.set(value)
+
 
 def _to_f(value, is_fahrenheit: bool):
     if value is None:
@@ -60,3 +78,8 @@ def update_from_state(state: dict) -> None:
             tv = _to_f(t, is_f)
             if tv is not None:
                 grill_probe_target.labels(probe=str(probe)).set(tv)
+
+    # Export the power flag only once it is actually known (see _set_grill_on):
+    # before then grill_on is not registered, so /metrics never shows a bogus 0.
+    if state.get("moduleIsOn") is not None:
+        _set_grill_on(1 if state["moduleIsOn"] else 0)
