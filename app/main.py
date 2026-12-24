@@ -100,6 +100,7 @@ async def main() -> None:
         db, config.ALERT_NTFY_TOPIC, config.ALERT_WEBHOOK_URL, config.ALERT_COOLDOWN
     )
     web.alerts = alerts
+    pause.bind_alerts(alerts)  # pause auto-resume alerts on stall / give-up
     # web.monitor is created and managed by poll_loop once a grill is configured.
 
     if settings.is_onboarded():

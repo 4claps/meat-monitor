@@ -9,7 +9,7 @@ assembled at runtime too, so static secret scanners don't flag or rewrite the
 fixtures. prometheus_client is stubbed into sys.modules only if it is genuinely
 absent (this suite tests auth/onboarding, not /metrics output).
 
-Run:  pip install fastapi httpx && python tests/test_auth.py
+Run:  pip install fastapi httpx2 && python tests/test_auth.py
 """
 import os
 import pathlib

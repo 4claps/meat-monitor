@@ -75,8 +75,9 @@
   </div>
 
   <div class="banner" id="pauseBanner" style="display:none; border-color: var(--accent);">
-    <strong>PAUSED</strong>. Grill held at <span id="pauseHoldTemp">180</span>&deg;F so it stops feeding pellets while the lid is open.
-    Auto-resumes to <span id="pauseSavedTemp">--</span>&deg;F in <strong id="pauseCountdown">5:00</strong>.
+    <strong>PAUSED</strong>. Grill held at <span id="pauseHoldTemp">180</span><span id="pauseHoldUnit">&deg;F</span> so it feeds fewer pellets while the lid is open
+    (it does not stop feeding; an open lid can still pull the grill below the minimum).
+    Auto-resumes to <span id="pauseSavedTemp">--</span><span id="pauseSavedUnit">&deg;F</span> in <strong id="pauseCountdown">5:00</strong>.
     <button class="secondary" onclick="resumeNow()" style="margin-left:10px; padding:4px 14px;">Resume now</button>
   </div>
 
@@ -130,8 +131,9 @@
       <div class="ctrl">
         <h3>Pause (basting)</h3>
         <p style="color: var(--muted); font-size: 0.8rem; margin: 0 0 8px;">
-          Drops the grill to its minimum temp so it stops feeding pellets while the lid is open,
-          which avoids the temperature overshoot when you close it. Auto-resumes after 5 minutes,
+          Drops the grill to its minimum temp so it feeds fewer pellets while the lid is open,
+          which eases the temperature overshoot when you close it. It does not stop feeding:
+          an open lid can still pull the grill below the minimum. Auto-resumes after 5 minutes,
           or resume early anytime.
         </p>
         <div class="row">
@@ -285,8 +287,11 @@ function renderPause(p) {
   if (!banner || !btn) return;
   if (p && p.paused) {
     banner.style.display = "block";
+    const unit = p.unit === "C" ? "°C" : "°F";
     $("pauseHoldTemp").textContent = p.hold_temp;
+    $("pauseHoldUnit").textContent = unit;
     $("pauseSavedTemp").textContent = (p.saved_setpoint || "--");
+    $("pauseSavedUnit").textContent = unit;
     pauseEndsAt = Date.now() + (p.seconds_left * 1000);
     btn.textContent = "Paused…";
     btn.disabled = true;

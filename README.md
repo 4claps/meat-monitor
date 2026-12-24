@@ -119,6 +119,33 @@ wizard and persisted in the settings DB, so they survive container rebuilds;
   `POST {"kind": "probe_reached", "message": "..."}`.
 - Alerts are always shown on the dashboard and stored in the database.
 
+## Soft pause (basting)
+
+Opening the lid dumps heat, and the controller feeds extra pellets to recover,
+which overshoots when you close it. **Pause** drops the grill to its minimum
+temperature while the lid is open so the controller coasts instead of chasing the
+dip. After 5 minutes it auto-resumes and restores your setpoint; **Resume now**
+does it early.
+
+What pause does, and its limits:
+
+- It **reduces** pellet feeding, it does not stop it. An open lid can still pull
+  the grill below its minimum, and the controller will resume feeding to hold
+  that minimum.
+- It is a setpoint change, not a dedicated grill mode (this firmware has no pause
+  command). Setting a new temperature, or powering the grill off from the
+  dashboard, cancels the pause so the timer cannot later override your change.
+- If the grill is unreachable when the timer ends, meat-monitor keeps the pause
+  and retries, and sends you an alert. If it is still unreachable 10 minutes
+  later, it gives up and alerts that your setpoint was **not** restored.
+- On a Celsius grill the hold temperature is converted to Celsius (the catalog
+  minimum is in Fahrenheit), and a pause never raises your setpoint.
+- **Limitation:** meat-monitor can tell whether the grill is reachable and
+  reporting, not whether it is actually fired on (this firmware never populates
+  an on/off flag). A grill switched off by hand but still reporting cannot be
+  told apart from one that is on, so an unattended auto-resume may command it.
+  Powering off from the dashboard does cancel the pause.
+
 ## Metrics + Grafana
 
 `GET /metrics` (open, no auth) exposes `grill_temp_fahrenheit`,
@@ -146,12 +173,17 @@ GRAFANA_URL=http://localhost:3000 PROMETHEUS_URL=http://localhost:9090 \
 
 ## Development
 
-Run the auth + onboarding suite (in-process, no grill or network needed):
+Run the test suites (in-process; no grill or network needed). `prometheus_client`
+is stubbed if it is absent:
 
 ```bash
-pip install fastapi httpx      # prometheus_client is stubbed if absent
-python tests/test_auth.py
+pip install fastapi httpx2
+python tests/test_auth.py     # auth + onboarding
+python tests/test_pause.py    # soft-pause behaviour
 ```
+
+`httpx2` is the HTTP client Starlette's `TestClient` uses; plain `httpx` is
+deprecated there.
 
 ## Credits
 

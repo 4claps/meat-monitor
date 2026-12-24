@@ -226,7 +226,9 @@ async def control_temp(body: TempBody, _: bool = Depends(require_session)):
     _require_control()
     m = _require_monitor()
     try:
-        await m.set_grill_temp(body.temp)
+        # set_point cancels any active pause: a manual set makes the saved
+        # setpoint stale, and the timer must not later stomp on it.
+        await pause.set_point(m, body.temp)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"grill control failed: {e}")
     return {"ok": True}
@@ -264,12 +266,18 @@ async def control_power(body: PowerBody, _: bool = Depends(require_session)):
         raise HTTPException(400, "ignition requires confirm=true")
     m = _require_monitor()
     try:
-        if body.action == "on":
-            await m.turn_on()
-        elif body.action == "off":
-            await m.turn_off()
-        else:
-            raise HTTPException(400, "action must be 'on' or 'off'")
+        async with pause.get_lock():
+            if body.action == "on":
+                await m.turn_on()
+            elif body.action == "off":
+                await m.turn_off()
+                # A power-off cancels the pause: we must not later restore a
+                # setpoint to a grill that was just switched off. This app's own
+                # power-off is the reliable "it's off" signal we get, because the
+                # grill's moduleIsOn flag is never populated (see app/pause.py).
+                pause.cancel("grill turned off")
+            else:
+                raise HTTPException(400, "action must be 'on' or 'off'")
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
