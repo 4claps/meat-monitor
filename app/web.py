@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel
 
-from . import auth, catalog, db, settings
+from . import auth, catalog, db, pause, settings
 
 log = logging.getLogger("web")
 
@@ -188,6 +188,7 @@ def api_state(_: bool = Depends(require_session)):
         "last_update": m.last_update if m else 0,
         "poll_count": m.poll_count if m else 0,
         "empty_count": m.empty_count if m else 0,
+        "pause": pause.status(),
         "now": time.time(),
     }
 
@@ -274,3 +275,29 @@ async def control_power(body: PowerBody, _: bool = Depends(require_session)):
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"grill control failed: {e}")
     return {"ok": True}
+
+
+@app.post("/api/control/pause")
+async def control_pause(_: bool = Depends(require_session)):
+    _require_control()
+    m = _require_monitor()
+    try:
+        result = await pause.start(m, settings.get("grill_model"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"grill control failed: {e}")
+    return {"ok": True, **result}
+
+
+@app.post("/api/control/resume")
+async def control_resume(_: bool = Depends(require_session)):
+    _require_control()
+    m = _require_monitor()
+    try:
+        result = await pause.resume(m)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"grill control failed: {e}")
+    return {"ok": True, **result}

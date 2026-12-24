@@ -74,6 +74,12 @@
     <strong>Read-only mode</strong> — grill control is disabled. Temperatures still log and graph.
   </div>
 
+  <div class="banner" id="pauseBanner" style="display:none; border-color: var(--accent);">
+    <strong>PAUSED</strong>. Grill held at <span id="pauseHoldTemp">180</span>&deg;F so it stops feeding pellets while the lid is open.
+    Auto-resumes to <span id="pauseSavedTemp">--</span>&deg;F in <strong id="pauseCountdown">5:00</strong>.
+    <button class="secondary" onclick="resumeNow()" style="margin-left:10px; padding:4px 14px;">Resume now</button>
+  </div>
+
   <section class="cards">
     <div class="card"><div class="label">Grill Temp</div><div class="value grill" id="grillTemp">--</div><div class="sub" id="grillSub">&nbsp;</div></div>
     <div class="card"><div class="label">Setpoint</div><div class="value set" id="setTemp">--</div><div class="sub">&nbsp;</div></div>
@@ -120,6 +126,18 @@
           <button class="danger" onclick="setPower('off')">Turn off</button>
         </div>
         <div class="msg" id="powerMsg"></div>
+      </div>
+      <div class="ctrl">
+        <h3>Pause (basting)</h3>
+        <p style="color: var(--muted); font-size: 0.8rem; margin: 0 0 8px;">
+          Drops the grill to its minimum temp so it stops feeding pellets while the lid is open,
+          which avoids the temperature overshoot when you close it. Auto-resumes after 5 minutes,
+          or resume early anytime.
+        </p>
+        <div class="row">
+          <button class="secondary" id="pauseBtn" onclick="pauseGrill()">Pause</button>
+        </div>
+        <div class="msg" id="pauseMsg"></div>
       </div>
     </div>
   </section>
@@ -258,6 +276,46 @@ function setPower(action) {
   if (action === "on") body.confirm = true;  // backend refuses to ignite without this
   post("/api/control/power", body, "powerMsg");
 }
+
+// --- soft pause (basting) ---
+let pauseEndsAt = null;
+function renderPause(p) {
+  const banner = $("pauseBanner");
+  const btn = $("pauseBtn");
+  if (!banner || !btn) return;
+  if (p && p.paused) {
+    banner.style.display = "block";
+    $("pauseHoldTemp").textContent = p.hold_temp;
+    $("pauseSavedTemp").textContent = (p.saved_setpoint || "--");
+    pauseEndsAt = Date.now() + (p.seconds_left * 1000);
+    btn.textContent = "Paused…";
+    btn.disabled = true;
+  } else {
+    banner.style.display = "none";
+    btn.textContent = "Pause";
+    btn.disabled = false;
+    pauseEndsAt = null;
+  }
+}
+function tickPause() {
+  const el = $("pauseCountdown");
+  if (!el) return;
+  if (!pauseEndsAt) { el.textContent = "5:00"; return; }
+  const s = Math.max(0, Math.round((pauseEndsAt - Date.now()) / 1000));
+  el.textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+async function pollPause() {
+  try {
+    const r = await fetch("/api/state");
+    if (r.ok) renderPause((await r.json()).pause);
+  } catch (e) { /* ignore */ }
+}
+function pauseGrill() { post("/api/control/pause", {}, "pauseMsg").then(pollPause); }
+function resumeNow() { post("/api/control/resume", {}, "pauseMsg").then(pollPause); }
+pollPause();
+setInterval(pollPause, 5000);
+setInterval(tickPause, 1000);
+
 async function logout() {
   try { await fetch("/api/logout", { method: "POST" }); } catch (e) { /* ignore */ }
   location = "/login";
