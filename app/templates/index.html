@@ -64,6 +64,7 @@
     <h1>meat-monitor</h1>
     <div class="status">
       <span class="pill" id="modelPill">—</span>
+      <span class="pill" id="powerPill">power: —</span>
       <span class="pill" id="connPill">connecting…</span>
       <span class="pill" id="updatePill">updated: never</span>
       <button class="secondary" onclick="logout()" style="padding:4px 12px;font-size:0.8rem;">Log out</button>
@@ -181,6 +182,10 @@ async function loadState() {
     const conn = $("connPill");
     conn.textContent = d.connected ? "connected" : "disconnected";
     conn.className = "pill " + (d.connected ? "ok" : "bad");
+    const pp = $("powerPill");
+    if (s.moduleIsOn === true) { pp.textContent = "power: ON"; pp.className = "pill ok"; }
+    else if (s.moduleIsOn === false) { pp.textContent = "power: OFF"; pp.className = "pill bad"; }
+    else { pp.textContent = "power: unknown"; pp.className = "pill"; }
     $("updatePill").textContent = d.last_update ? ("updated: " + new Date(d.last_update * 1000).toLocaleTimeString()) : "updated: never";
 
     $("grillTemp").textContent = fmt(s.grillTemp, unit);
