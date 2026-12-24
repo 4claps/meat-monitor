@@ -1,5 +1,7 @@
 # meat-monitor
 
+**Version 0.1.0** (early release)
+
 Self-hosted temps, alerts, and dashboards for Wi-Fi pellet smokers (Pit Boss,
 Louisiana Grills). Runs in Docker, logs live telemetry, graphs it, alerts when a
 probe hits its target, and lets you control the grill from a browser. No hardware
@@ -9,12 +11,81 @@ It talks to the grill through the vendor's cloud relay but needs **no account an
 no pairing** — only your grill's board_id (below). Self-hosted means your data and
 your grill's credential stay on your network.
 
+> **Not an official product.** This project is not affiliated with Louisiana
+> Grills, Pit Boss, or Dansons, and you use it at your own risk. Read the
+> [Disclaimer](#disclaimer) before you connect it to your grill.
+
+## Getting started
+
+meat-monitor runs in a **Docker container**. There is no installer and no phone
+app: you run the container on a computer that stays on, then open the dashboard
+in a browser.
+
+**You need:**
+
+- A computer that stays on while you cook (a home server, NAS, mini PC, or
+  similar) with internet access.
+- [Docker](https://docs.docker.com/get-docker/) with Docker Compose, and `git`.
+- A [supported grill](#supported-grills), already connected to your Wi-Fi with
+  the official app.
+- Your grill's **board_id**. See [Finding your board_id](#finding-your-board_id).
+
+**Steps:**
+
+1. **Download it.**
+
+   ```bash
+   git clone https://github.com/4claps/meat-monitor.git
+   cd meat-monitor
+   ```
+
+2. **Create your settings file.** The defaults work, so you don't have to edit it.
+
+   ```bash
+   cp .env.example .env
+   ```
+
+3. **Build and start the container.**
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+4. **Open the dashboard** at `http://<computer's address>:8096`, or
+   `http://localhost:8096` on the same computer.
+
+5. **Finish the setup page.** Create an admin password, enter your board_id, and
+   pick your model. Do this right away: until a password is set, anyone on your
+   network can open the setup page.
+
+6. **Check it.** Turn the grill on and compare the temperatures with the grill's
+   own display before you rely on them.
+
+**Keep it on your home network.** The dashboard can control a fire and uses plain
+HTTP, so don't open its port to the internet. For access away from home, use a VPN.
+
+**Only want to watch temperatures?** Set `CONTROL_ENABLED=false` in `.env` before
+step 3 to turn off every control.
+
+**Useful commands:**
+
+| To do this | Run |
+|---|---|
+| See the logs | `docker compose logs -f` |
+| Stop it | `docker compose down` |
+| Update it | `git pull && docker compose up -d --build` |
+| Start over (**erases your password and history**) | `docker compose down -v` |
+
+The password is stored hashed (PBKDF2) and can't be recovered. If you lose it, you
+have to start over.
+
 ## What it does
 
 - **Logging** polls the grill every `POLL_INTERVAL` seconds (default 10) and
   writes grill temp, setpoint, and both meat-probe temps to SQLite.
 - **Dashboard** at `http://<host>:<port>`: live temps, a 24h history chart,
-  controls, and an alert feed. Password-protected (see Setup).
+  controls, and an alert feed. Password-protected
+  (see [Getting started](#getting-started)).
 - **Control** set grill temperature, set probe targets, light / turn off the grill.
 - **Alerts** when a probe reaches its target. Recorded to the dashboard always;
   optionally pushed to ntfy and/or a webhook.
@@ -58,29 +129,6 @@ Three ways to find yours:
    (`Grills.controller_name`); on Android with USB debugging you can pull it from
    the app's data directory.
 
-## Setup
-
-First run lands in a one-time setup wizard:
-
-1. **Create an admin password.** It protects the dashboard and the control API.
-   It is stored hashed (PBKDF2) and cannot be recovered — lose it and you must
-   wipe the data volume and start over.
-2. **Enter your board_id and pick your model** from the catalog, unless you set
-   them in `.env` (then the wizard only asks for the password).
-
-After setup, the dashboard and every API route require a login session. The
-`/metrics` endpoint stays open so Prometheus can scrape it without credentials.
-
-To reset everything: stop the container, delete the `grill-data` volume, restart.
-
-## Quick start
-
-```bash
-cp .env.example .env      # optionally set BOARD_ID, GRILL_MODEL, alert hooks
-docker compose up -d --build
-# open http://<host>:8096 and finish the setup wizard
-```
-
 ## Configuration
 
 | Variable | Default | Description |
@@ -109,6 +157,9 @@ wizard and persisted in the settings DB, so they survive container rebuilds;
   endpoint. Temps still log and graph.
 - **Ignition is confirmed.** "Light grill" needs an explicit confirmation in the
   UI *and* a server-side `confirm` flag, so a stray request cannot start a fire.
+- **Login.** After setup, the dashboard and the control API require a login. The
+  `/metrics` endpoint stays open so Prometheus can scrape it without credentials;
+  it never exposes the board_id.
 - **Sessions** are signed, HttpOnly, SameSite cookies with a 30-day expiry.
 
 ## Alerts
@@ -184,6 +235,8 @@ is stubbed if it is absent:
 pip install fastapi httpx2
 python tests/test_auth.py     # auth + onboarding
 python tests/test_pause.py    # soft-pause behaviour
+python tests/test_module_on.py             # on/off detection
+python tests/test_pytboss_integration.py   # needs: pip install -r requirements.txt
 ```
 
 `httpx2` is the HTTP client Starlette's `TestClient` uses; plain `httpx` is
@@ -196,8 +249,27 @@ deprecated there.
 - The relay and wire protocol were reverse-engineered from the Louisiana Grills /
   Pit Boss mobile app and cloud API; the community ecosystem (ha-pitboss,
   openkb-pitboss-controller, and others) charted the same ground.
-- "Louisiana Grills" and "Pit Boss" are trademarks of their respective owners.
-  This project is not affiliated with or endorsed by Dansons / Outdoor Brands.
+
+## Disclaimer
+
+**No affiliation.** meat-monitor is an independent hobby project. It is not
+affiliated with, authorized, sponsored, or endorsed by Louisiana Grills, Pit Boss,
+Dansons, or any of their parent companies, subsidiaries, or affiliates. In this
+project, "LG" means Louisiana Grills; it has no connection to LG Electronics. All
+product names and trademarks belong to their respective owners and are used only
+to say which grills this software works with.
+
+**Use at your own risk.** This software can light a fire and change the
+temperature of a real grill. It is not a safety device. Never leave a lit grill
+unattended, follow your grill's manual, and check food with a separate
+thermometer. Using it may affect your grill's warranty, and it may stop working at
+any time if the manufacturer changes its service.
+
+**No warranty or liability.** The software is provided "as is", without warranty
+of any kind. To the fullest extent permitted by law, the authors and contributors
+are not liable for any claim, loss, or damage arising from its use, including
+property damage, fire, injury, illness, spoiled food, or damage to your grill. See
+the [LICENSE](LICENSE) for the full terms.
 
 ## License
 
