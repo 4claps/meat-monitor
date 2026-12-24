@@ -20,11 +20,11 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel
 
-from . import auth, catalog, db, pause, settings
+from . import __version__, auth, catalog, db, pause, settings
 
 log = logging.getLogger("web")
 
-app = FastAPI(title="meat-monitor")
+app = FastAPI(title="meat-monitor", version=__version__)
 
 # Set by main.py's poll loop once a grill is configured.
 monitor = None
@@ -39,7 +39,7 @@ _TEMPLATE_DIR = os.path.join(os.path.dirname(__file__), "templates")
 
 def _render(name: str) -> str:
     with open(os.path.join(_TEMPLATE_DIR, name), encoding="utf-8") as f:
-        return f.read()
+        return f.read().replace("__VERSION__", __version__)
 
 
 def _authenticated(request: Request) -> bool:

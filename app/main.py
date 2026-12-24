@@ -5,7 +5,7 @@ import time
 
 import uvicorn
 
-from . import config, db, metrics, pause, settings, web
+from . import __version__, config, db, metrics, pause, settings, web
 from .alerts import AlertEngine
 from .grill import GrillMonitor
 
@@ -94,6 +94,7 @@ async def main() -> None:
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
+    log.info("meat-monitor v%s", __version__)
     db.init(config.DB_PATH)
     settings.init()  # mint the session-signing secret on first run
     alerts = AlertEngine(
